@@ -125,3 +125,5 @@ There is no new retry or cancellation path.
 The runtime I/O suite covers a synchronizing continuation received while
 the supplied stage is still occupied, and a non-synchronizing stage
 including its framing.
+
+Qualification on Windows with Rust 1.97.0. The client and runtime I/O regressions at `5bbcf63` passed all 8 tests with the `compress` feature and defaults disabled. Strict Clippy passed in the same run (pool `rt-36fa7a6add47460bb43f890b993e0ea1`).
