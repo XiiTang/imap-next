@@ -80,3 +80,54 @@ fn text_ending_in_literal_syntax_does_not_consume_the_next_response() {
         assert_eq!(client.received_message_bytes(), raw);
     }
 }
+
+#[test]
+fn a_prepared_sync_literal_reuses_the_supplied_stage_after_peer_input() {
+    use imap_next::client::Staged;
+
+    let declaration = b"A1 APPEND INBOX {4}\r\n";
+    let mut client = client();
+    let (_, command) = CommandCodec::default()
+        .decode(b"A1 APPEND INBOX {4}\r\ntest\r\n")
+        .unwrap();
+    let prepared = client.prepare_command(command.into_static());
+    assert_eq!(prepared.maximum_stage(), declaration.len());
+    let mut buffer = vec![0; prepared.maximum_stage()];
+    let handle = client.enqueue_prepared(prepared);
+    assert!(
+        matches!(client.next_staged(Some(&mut buffer)), Ok(Staged::Output(n)) if n == declaration.len())
+    );
+    assert_eq!(&buffer, declaration);
+
+    client.enqueue_input(b"+ ready\r\n* 1 EXISTS\r\n");
+    assert!(matches!(
+        client.next_staged(None),
+        Ok(Staged::Event(Event::DataReceived { .. }))
+    ));
+    assert_eq!(&buffer, declaration);
+    assert!(matches!(
+        client.next_staged(Some(&mut buffer)),
+        Ok(Staged::Output(6))
+    ));
+    assert_eq!(&buffer[..6], b"test\r\n");
+    assert!(
+        matches!(client.next_staged(None), Ok(Staged::Event(Event::CommandSent { handle: actual, .. })) if actual == handle)
+    );
+}
+
+#[test]
+fn non_synchronizing_literal_fits_with_its_framing_in_one_prepared_stage() {
+    use imap_next::client::Staged;
+
+    let bytes = b"A123 APPEND INBOX {4+}\r\ntest\r\n";
+    let mut client = client();
+    let (_, command) = CommandCodec::default().decode(bytes).unwrap();
+    let prepared = client.prepare_command(command.into_static());
+    assert_eq!(prepared.maximum_stage(), bytes.len());
+    let mut buffer = vec![0; prepared.maximum_stage()];
+    client.enqueue_prepared(prepared);
+    assert!(
+        matches!(client.next_staged(Some(&mut buffer)), Ok(Staged::Output(n)) if n == bytes.len())
+    );
+    assert_eq!(&buffer, bytes);
+}

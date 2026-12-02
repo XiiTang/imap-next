@@ -12,12 +12,30 @@ use imap_codec::{
 use thiserror::Error;
 
 use crate::{
-    client_send::{ClientSendEvent, ClientSendState, ClientSendTermination},
+    client_send::{ClientSendEvent, ClientSendState, ClientSendTermination, SendBuffer},
     handle::{Handle, HandleGenerator, HandleGeneratorGenerator, RawHandle},
     receive::{ReceiveError, ReceiveEvent, ReceiveState},
     types::CommandAuthenticate,
-    Interrupt, State,
+    Interrupt, Io, State,
 };
+
+pub use crate::client_send::PreparedCommand;
+
+/// Opaque, exactly encoded authentication response or IDLE terminator.
+pub struct PreparedContinuation(Vec<u8>);
+
+impl PreparedContinuation {
+    /// The complete native line, including its framing.
+    pub fn length(&self) -> usize {
+        self.0.len()
+    }
+}
+
+pub enum Staged {
+    Event(Event),
+    Output(usize),
+    BufferTooSmall,
+}
 
 static HANDLE_GENERATOR_GENERATOR: HandleGeneratorGenerator<CommandHandle> =
     HandleGeneratorGenerator::new();
@@ -94,33 +112,57 @@ impl Client {
     /// [`Client::next`]. All [`Command`]s are sent in the same order they have been
     /// enqueued.
     pub fn enqueue_command(&mut self, command: Command<'static>) -> CommandHandle {
+        let prepared = self.prepare_command(command);
+        self.enqueue_prepared(prepared)
+    }
+
+    /// Prepare the exact tagged command with its native encoder.
+    pub fn prepare_command(&self, command: Command<'static>) -> PreparedCommand {
+        self.send_state.prepare_command(command)
+    }
+
+    pub fn enqueue_prepared(&mut self, prepared: PreparedCommand) -> CommandHandle {
         let handle = self.handle_generator.generate();
-        self.send_state.enqueue_command(handle, command);
+        self.send_state.enqueue_prepared(handle, prepared);
         handle
     }
 
-    fn progress_send(&mut self) -> Result<Option<Event>, Interrupt<Error>> {
-        // Abort if we didn't received the greeting yet
+    fn progress_send(&mut self, buffer: &mut SendBuffer<'_>) -> Option<Event> {
         if let NextExpectedMessage::Greeting(_) = &self.next_expected_message {
-            return Ok(None);
+            return None;
         }
+        self.send_state.next(buffer).map(|event| match event {
+            ClientSendEvent::Command { handle, command } => Event::CommandSent { handle, command },
+            ClientSendEvent::Authenticate { handle } => Event::AuthenticateStarted { handle },
+            ClientSendEvent::Idle { handle } => Event::IdleCommandSent { handle },
+            ClientSendEvent::IdleDone { handle } => Event::IdleDoneSent { handle },
+        })
+    }
 
-        match self.send_state.next() {
-            Ok(Some(ClientSendEvent::Command { handle, command })) => {
-                Ok(Some(Event::CommandSent { handle, command }))
+    fn progress(&mut self, buffer: &mut SendBuffer<'_>) -> Result<Staged, Interrupt<Error>> {
+        loop {
+            if let Some(event) = self.progress_send(buffer) {
+                return Ok(Staged::Event(event));
             }
-            Ok(Some(ClientSendEvent::Authenticate { handle })) => {
-                Ok(Some(Event::AuthenticateStarted { handle }))
+            let length = buffer.len();
+            if length > 0 {
+                if matches!(buffer, SendBuffer::Borrowed { bytes, .. } if length > bytes.len()) {
+                    return Ok(Staged::BufferTooSmall);
+                }
+                return Ok(Staged::Output(length));
             }
-            Ok(Some(ClientSendEvent::Idle { handle })) => {
-                Ok(Some(Event::IdleCommandSent { handle }))
+            if let Some(event) = self.progress_receive()? {
+                return Ok(Staged::Event(event));
             }
-            Ok(Some(ClientSendEvent::IdleDone { handle })) => {
-                Ok(Some(Event::IdleDoneSent { handle }))
-            }
-            Ok(None) => Ok(None),
-            Err(Interrupt::Io(io)) => Err(Interrupt::Io(io)),
-            Err(Interrupt::Error(_)) => unreachable!(),
+        }
+    }
+
+    /// Fill one supplied stage synchronously, or continue to receive while
+    /// the previous stage still owns the caller's backing.
+    pub fn next_staged(&mut self, bytes: Option<&mut [u8]>) -> Result<Staged, Interrupt<Error>> {
+        match bytes {
+            Some(bytes) => self.progress(&mut SendBuffer::Borrowed { bytes, length: 0 }),
+            None => self.progress(&mut SendBuffer::Unavailable),
         }
     }
 
@@ -241,6 +283,25 @@ impl Client {
         self.send_state.set_authenticate_data(authenticate_data)
     }
 
+    pub fn prepare_authenticate_data(&self, data: &AuthenticateData<'_>) -> PreparedContinuation {
+        PreparedContinuation(self.send_state.prepare_authenticate_data(data))
+    }
+
+    pub fn enqueue_authenticate_data(
+        &mut self,
+        prepared: PreparedContinuation,
+    ) -> Option<CommandHandle> {
+        self.send_state.set_prepared_authenticate_data(prepared.0)
+    }
+
+    pub fn prepare_idle_done(&self) -> PreparedContinuation {
+        PreparedContinuation(self.send_state.prepare_idle_done())
+    }
+
+    pub fn enqueue_idle_done(&mut self, prepared: PreparedContinuation) -> Option<CommandHandle> {
+        self.send_state.set_prepared_idle_done(prepared.0)
+    }
+
     pub fn set_idle_done(&mut self) -> Option<CommandHandle> {
         self.send_state.set_idle_done()
     }
@@ -263,14 +324,16 @@ impl State for Client {
     }
 
     fn next(&mut self) -> Result<Self::Event, Interrupt<Self::Error>> {
-        loop {
-            if let Some(event) = self.progress_send()? {
-                return Ok(event);
+        let mut buffer = SendBuffer::Owned(Vec::new());
+        match self.progress(&mut buffer)? {
+            Staged::Event(event) => Ok(event),
+            Staged::Output(_) => {
+                let SendBuffer::Owned(bytes) = buffer else {
+                    unreachable!()
+                };
+                Err(Interrupt::Io(Io::Output(bytes)))
             }
-
-            if let Some(event) = self.progress_receive()? {
-                return Ok(event);
-            }
+            Staged::BufferTooSmall => unreachable!(),
         }
     }
 }

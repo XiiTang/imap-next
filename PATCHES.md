@@ -108,3 +108,20 @@ including the retained rev2, URLAUTH and partial BINARY syntax.
 Regression coverage: `cargo test --workspace --locked` (including
 `integration-test`) and `cargo test --no-default-features --features compress
 --locked`, followed by Boundless's IMAP and SMTP tests.
+
+## Prepare IMAP writable stages once (Boundless #1265)
+
+Upstream's client queues a typed command, encodes it when the queue starts,
+and gives each writable stage to the caller as an owned vector. A host
+that needs to charge its backing before dispatch learns the next stage's
+capacity after a synchronizing literal declaration is already on the wire.
+The opt-in prepared command keeps the exact tagged codec fragments and
+their maximum writable stage. The staged progression writes directly into
+host-provided backing and can process received input when that backing still
+owns an earlier write. AUTH response and IDLE DONE use separate prepared
+native lines. Existing owned-output callers retain their API and behavior.
+There is no new retry or cancellation path.
+
+The runtime I/O suite covers a synchronizing continuation received while
+the supplied stage is still occupied, and a non-synchronizing stage
+including its framing.

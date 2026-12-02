@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, convert::Infallible};
+use std::collections::VecDeque;
 
 use imap_codec::{
     encode::{Encoder, Fragment},
@@ -17,8 +17,55 @@ use crate::{
     client::CommandHandle,
     fragment::{write_fragment, FragmentKind},
     types::CommandAuthenticate,
-    Interrupt, Io,
 };
+
+/// One encoder result kept private until the original prepared command starts.
+pub struct PreparedCommand {
+    command: Command<'static>,
+    fragments: VecDeque<Fragment>,
+    maximum_stage: usize,
+}
+
+impl PreparedCommand {
+    /// Maximum bytes written without an intervening synchronizing continuation.
+    pub fn maximum_stage(&self) -> usize {
+        self.maximum_stage
+    }
+
+    pub fn command(&self) -> &Command<'static> {
+        &self.command
+    }
+}
+
+pub(crate) enum SendBuffer<'a> {
+    Owned(Vec<u8>),
+    Borrowed { bytes: &'a mut [u8], length: usize },
+    Unavailable,
+}
+
+impl SendBuffer<'_> {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Owned(bytes) => bytes.len(),
+            Self::Borrowed { length, .. } => *length,
+            Self::Unavailable => 0,
+        }
+    }
+
+    fn write(&mut self, data: &[u8], kind: FragmentKind) {
+        match self {
+            Self::Owned(bytes) => write_fragment(bytes, data, kind),
+            Self::Borrowed { bytes, length } => {
+                let end = length.saturating_add(data.len());
+                if let Some(destination) = bytes.get_mut(*length..end) {
+                    destination.copy_from_slice(data);
+                }
+                *length = end;
+            }
+            Self::Unavailable => unreachable!("the sender cannot stage output without a buffer"),
+        }
+    }
+}
 
 pub struct ClientSendState {
     command_codec: CommandCodec,
@@ -45,9 +92,34 @@ impl ClientSendState {
         }
     }
 
-    pub fn enqueue_command(&mut self, handle: CommandHandle, command: Command<'static>) {
+    pub(crate) fn prepare_command(&self, command: Command<'static>) -> PreparedCommand {
+        let fragments: VecDeque<_> = self.command_codec.encode(&command).collect();
+        let mut maximum_stage = 0;
+        let mut length = 0usize;
+        for fragment in &fragments {
+            match fragment {
+                Fragment::Literal {
+                    data,
+                    mode: LiteralMode::Sync,
+                } => {
+                    maximum_stage = maximum_stage.max(length);
+                    length = data.len();
+                }
+                Fragment::Line { data } | Fragment::Literal { data, .. } => {
+                    length = length.saturating_add(data.len());
+                }
+            }
+        }
+        PreparedCommand {
+            command,
+            fragments,
+            maximum_stage: maximum_stage.max(length),
+        }
+    }
+
+    pub(crate) fn enqueue_prepared(&mut self, handle: CommandHandle, prepared: PreparedCommand) {
         self.queued_messages
-            .push_back(QueuedMessage { handle, command });
+            .push_back(QueuedMessage { handle, prepared });
     }
 
     /// Terminates the current message depending on the received status.
@@ -183,33 +255,38 @@ impl ClientSendState {
     }
 
     /// Takes the requested authenticate data and sends it to the server.
-    pub fn set_authenticate_data(
+    pub(crate) fn set_authenticate_data(
         &mut self,
         authenticate_data: AuthenticateData<'static>,
     ) -> Result<CommandHandle, AuthenticateData<'static>> {
-        // Check whether in correct state
-        let Some(current_message) = self.current_message.take() else {
-            return Err(authenticate_data);
-        };
-        let CurrentMessage::Authenticate(state) = current_message else {
-            self.current_message = Some(current_message);
-            return Err(authenticate_data);
-        };
-        let AuthenticateActivity::WaitingForAuthenticateDataSet = state.activity else {
-            self.current_message = Some(CurrentMessage::Authenticate(state));
-            return Err(authenticate_data);
-        };
+        let encoded = self.prepare_authenticate_data(&authenticate_data);
+        self.set_prepared_authenticate_data(encoded)
+            .ok_or(authenticate_data)
+    }
 
-        // Encode authenticate data
-        let mut fragments = self.authenticate_data_codec.encode(&authenticate_data);
-        // Authenticate data is a single line by definition
-        let Some(Fragment::Line {
-            data: authenticate_data,
-        }) = fragments.next()
-        else {
+    pub(crate) fn prepare_authenticate_data(&self, data: &AuthenticateData<'_>) -> Vec<u8> {
+        let mut fragments = self.authenticate_data_codec.encode(data);
+        let Some(Fragment::Line { data }) = fragments.next() else {
             unreachable!()
         };
         assert!(fragments.next().is_none());
+        data
+    }
+
+    pub(crate) fn set_prepared_authenticate_data(
+        &mut self,
+        authenticate_data: Vec<u8>,
+    ) -> Option<CommandHandle> {
+        // Check whether in correct state
+        let current_message = self.current_message.take()?;
+        let CurrentMessage::Authenticate(state) = current_message else {
+            self.current_message = Some(current_message);
+            return None;
+        };
+        let AuthenticateActivity::WaitingForAuthenticateDataSet = state.activity else {
+            self.current_message = Some(CurrentMessage::Authenticate(state));
+            return None;
+        };
 
         // Change state
         self.current_message = Some(CurrentMessage::Authenticate(AuthenticateState {
@@ -217,7 +294,7 @@ impl ClientSendState {
             ..state
         }));
 
-        Ok(state.handle)
+        Some(state.handle)
     }
 
     /// Handles the received continuation request for the idle done.
@@ -244,6 +321,19 @@ impl ClientSendState {
 
     /// Sends the requested idle done to the server.
     pub fn set_idle_done(&mut self) -> Option<CommandHandle> {
+        self.set_prepared_idle_done(self.prepare_idle_done())
+    }
+
+    pub(crate) fn prepare_idle_done(&self) -> Vec<u8> {
+        let mut fragments = self.idle_done_codec.encode(&IdleDone);
+        let Some(Fragment::Line { data, .. }) = fragments.next() else {
+            unreachable!()
+        };
+        assert!(fragments.next().is_none());
+        data
+    }
+
+    pub(crate) fn set_prepared_idle_done(&mut self, idle_done: Vec<u8>) -> Option<CommandHandle> {
         // Check whether in correct state
         let current_message = self.current_message.take()?;
         let CurrentMessage::Idle(state) = current_message else {
@@ -255,17 +345,6 @@ impl ClientSendState {
             return None;
         };
 
-        // Encode idle done
-        let mut fragments = self.idle_done_codec.encode(&IdleDone);
-        // Idle done is a single line by defintion
-        let Some(Fragment::Line {
-            data: idle_done, ..
-        }) = fragments.next()
-        else {
-            unreachable!()
-        };
-        assert!(fragments.next().is_none());
-
         // Change state
         let handle = state.handle;
         self.current_message = Some(CurrentMessage::Idle(IdleState {
@@ -276,7 +355,15 @@ impl ClientSendState {
         Some(handle)
     }
 
-    pub fn next(&mut self) -> Result<Option<ClientSendEvent>, Interrupt<Infallible>> {
+    pub(crate) fn next(&mut self, write_buffer: &mut SendBuffer<'_>) -> Option<ClientSendEvent> {
+        if matches!(write_buffer, SendBuffer::Unavailable)
+            && self.current_message.as_ref().map_or_else(
+                || !self.queued_messages.is_empty(),
+                CurrentMessage::can_write,
+            )
+        {
+            return None;
+        }
         let current_message = match self.current_message.take() {
             Some(current_message) => {
                 // We are currently sending a message but the sending process was aborted for one
@@ -287,23 +374,13 @@ impl ClientSendState {
                 // Continue the sending process.
                 current_message
             }
-            None => {
-                let Some(queued_message) = self.queued_messages.pop_front() else {
-                    // There is currently no message that needs to be sent
-                    return Ok(None);
-                };
-
-                queued_message.start(&self.command_codec)
-            }
+            None => self.queued_messages.pop_front()?.start(),
         };
 
-        // Creates a buffer for writing the current message
-        let mut write_buffer = Vec::new();
+        // Push at most one stage into the caller's buffer.
+        let current_message = current_message.push_to_buffer(write_buffer);
 
-        // Push as many bytes of the message as possible to the buffer
-        let current_message = current_message.push_to_buffer(&mut write_buffer);
-
-        if write_buffer.is_empty() {
+        if write_buffer.len() == 0 {
             // Inform the state of the current message that all bytes are sent
             match current_message.finish_sending() {
                 FinishSendingResult::Uncompleted {
@@ -312,11 +389,11 @@ impl ClientSendState {
                 } => {
                     // Message is not finished yet
                     self.current_message = Some(current_message);
-                    Ok(event)
+                    event
                 }
                 FinishSendingResult::Completed { event } => {
                     // Message was sent completely
-                    Ok(Some(event))
+                    Some(event)
                 }
             }
         } else {
@@ -324,7 +401,7 @@ impl ClientSendState {
             self.current_message = Some(current_message);
 
             // Interrupt the state for sending all bytes of current message
-            Err(Interrupt::Io(Io::Output(write_buffer)))
+            None
         }
     }
 }
@@ -332,15 +409,18 @@ impl ClientSendState {
 /// Queued (and not sent yet) message.
 struct QueuedMessage {
     handle: CommandHandle,
-    command: Command<'static>,
+    prepared: PreparedCommand,
 }
 
 impl QueuedMessage {
     /// Start the sending process for this message.
-    fn start(self, codec: &CommandCodec) -> CurrentMessage {
+    fn start(self) -> CurrentMessage {
         let handle = self.handle;
-        let command = self.command;
-        let mut fragments = codec.encode(&command);
+        let PreparedCommand {
+            command,
+            mut fragments,
+            ..
+        } = self.prepared;
         let tag = command.tag;
 
         match command.body {
@@ -349,10 +429,10 @@ impl QueuedMessage {
                 initial_response,
             } => {
                 // The authenticate command is a single line by definition
-                let Some(Fragment::Line { data: authenticate }) = fragments.next() else {
+                let Some(Fragment::Line { data: authenticate }) = fragments.pop_front() else {
                     unreachable!()
                 };
-                assert!(fragments.next().is_none());
+                assert!(fragments.is_empty());
 
                 CurrentMessage::Authenticate(AuthenticateState {
                     handle,
@@ -366,10 +446,10 @@ impl QueuedMessage {
             }
             CommandBody::Idle => {
                 // The idle command is a single line by definition
-                let Some(Fragment::Line { data: idle }) = fragments.next() else {
+                let Some(Fragment::Line { data: idle }) = fragments.pop_front() else {
                     unreachable!()
                 };
-                assert!(fragments.next().is_none());
+                assert!(fragments.is_empty());
 
                 CurrentMessage::Idle(IdleState {
                     handle,
@@ -380,7 +460,7 @@ impl QueuedMessage {
             body => CurrentMessage::Command(CommandState {
                 handle,
                 command: Command { tag, body },
-                fragments: fragments.collect(),
+                fragments,
                 activity: CommandActivity::PushingFragments {
                     accepted_literal: None,
                 },
@@ -400,8 +480,25 @@ enum CurrentMessage {
 }
 
 impl CurrentMessage {
+    fn can_write(&self) -> bool {
+        match self {
+            Self::Command(state) => {
+                matches!(state.activity, CommandActivity::PushingFragments { .. })
+            }
+            Self::Authenticate(state) => matches!(
+                state.activity,
+                AuthenticateActivity::PushingAuthenticate { .. }
+                    | AuthenticateActivity::PushingAuthenticateData { .. }
+            ),
+            Self::Idle(state) => matches!(
+                state.activity,
+                IdleActivity::PushingIdle { .. } | IdleActivity::PushingIdleDone { .. }
+            ),
+        }
+    }
+
     /// Pushes as many bytes as possible from the message to the buffer.
-    fn push_to_buffer(self, write_buffer: &mut Vec<u8>) -> Self {
+    fn push_to_buffer(self, write_buffer: &mut SendBuffer<'_>) -> Self {
         match self {
             Self::Command(state) => Self::Command(state.push_to_buffer(write_buffer)),
             Self::Authenticate(state) => Self::Authenticate(state.push_to_buffer(write_buffer)),
@@ -456,13 +553,13 @@ struct CommandState {
 }
 
 impl CommandState {
-    fn push_to_buffer(self, write_buffer: &mut Vec<u8>) -> Self {
+    fn push_to_buffer(self, write_buffer: &mut SendBuffer<'_>) -> Self {
         let mut fragments = self.fragments;
         let activity = match self.activity {
             CommandActivity::PushingFragments { accepted_literal } => {
                 // First push the accepted literal if available
                 if let Some(data) = accepted_literal {
-                    write_fragment(write_buffer, &data, FragmentKind::Literal);
+                    write_buffer.write(&data, FragmentKind::Literal);
                 }
 
                 // Push as many fragments as possible
@@ -475,7 +572,7 @@ impl CommandState {
                                 mode: LiteralMode::NonSync,
                             },
                         ) => {
-                            write_fragment(write_buffer, &data, FragmentKind::Line);
+                            write_buffer.write(&data, FragmentKind::Line);
                         }
                         Some(Fragment::Literal {
                             data,
@@ -553,14 +650,14 @@ struct AuthenticateState {
 }
 
 impl AuthenticateState {
-    fn push_to_buffer(self, write_buffer: &mut Vec<u8>) -> Self {
+    fn push_to_buffer(self, write_buffer: &mut SendBuffer<'_>) -> Self {
         let activity = match self.activity {
             AuthenticateActivity::PushingAuthenticate { authenticate } => {
-                write_fragment(write_buffer, &authenticate, FragmentKind::Line);
+                write_buffer.write(&authenticate, FragmentKind::Line);
                 AuthenticateActivity::WaitingForAuthenticateSent
             }
             AuthenticateActivity::PushingAuthenticateData { authenticate_data } => {
-                write_fragment(write_buffer, &authenticate_data, FragmentKind::Literal);
+                write_buffer.write(&authenticate_data, FragmentKind::Literal);
                 AuthenticateActivity::WaitingForAuthenticateDataSent
             }
             activity => activity,
@@ -622,14 +719,14 @@ struct IdleState {
 }
 
 impl IdleState {
-    fn push_to_buffer(self, write_buffer: &mut Vec<u8>) -> Self {
+    fn push_to_buffer(self, write_buffer: &mut SendBuffer<'_>) -> Self {
         let activity = match self.activity {
             IdleActivity::PushingIdle { idle } => {
-                write_fragment(write_buffer, &idle, FragmentKind::Line);
+                write_buffer.write(&idle, FragmentKind::Line);
                 IdleActivity::WaitingForIdleSent
             }
             IdleActivity::PushingIdleDone { idle_done } => {
-                write_fragment(write_buffer, &idle_done, FragmentKind::Line);
+                write_buffer.write(&idle_done, FragmentKind::Line);
                 IdleActivity::WaitingForIdleDoneSent
             }
             activity => activity,
