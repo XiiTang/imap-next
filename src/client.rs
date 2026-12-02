@@ -31,6 +31,10 @@ impl PreparedContinuation {
     }
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "return the native event directly without another allocation"
+)]
 pub enum Staged {
     Event(Event),
     Output(usize),
