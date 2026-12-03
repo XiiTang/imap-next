@@ -133,3 +133,16 @@ the supplied stage is still occupied, and a non-synchronizing stage
 including its framing.
 
 Qualification on Windows with Rust 1.97.0. The client and runtime I/O regressions at `5bbcf63` passed all 8 tests with the `compress` feature and defaults disabled. Strict Clippy passed in the same run (pool `rt-36fa7a6add47460bb43f890b993e0ea1`).
+
+## Base URLAUTH codec pin
+
+Pin the matching codec and types revision `8bdb30305566cc38e718fdd9e22fc8610ec454d4`.
+After the codec narrows URLFETCH to its RFC 4467 form, a reply outside its
+grammar reaches the same `MalformedMessage` path as upstream imap-next
+v0.3.4's `handle_receive_interrupt`. Boundless's IMAP wire owner maps that
+failure with eligible peer evidence. Keep the existing whole-response framing
+and prepared writable stages used by that owner.
+
+Regression coverage uses URLAUTH-enabled integration and runtime I/O
+selections, including `gibberish_instead_of_response`, the literal-lookalike
+boundary and the prepared synchronizing and non-synchronizing stages.
