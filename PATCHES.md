@@ -22,6 +22,12 @@ revision is declared once, in `[workspace.dependencies]`, and both the library
 and `integration-test` take it from there. The `ext_urlauth` feature is
 forwarded to it. Move this pin whenever Boundless moves its imap-codec pin.
 
+The codec 2.0.0-alpha.10 and types 2.0.0-alpha.8 update keeps this type
+identity and uses the release's quoted UTF-8 validation. Run the workspace
+runtime I/O and integration tests, including literal rejection, exact received
+bytes and security-layer handoff, then Boundless's Dovecot BINARY and COMPRESS
+regressions against the same revision.
+
 ### Received bytes, consumed input and NO literal rejection (dd70977)
 
 - `codec_quirks` makes imap-codec's default and `quirk_crlf_relaxed` features a
