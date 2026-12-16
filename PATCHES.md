@@ -22,6 +22,11 @@ revision is declared once, in `[workspace.dependencies]`, and both the library
 and `integration-test` take it from there. The `ext_urlauth` feature is
 forwarded to it. Move this pin whenever Boundless moves its imap-codec pin.
 
+Revision `183a6ad` carries MESSAGE/GLOBAL through BODY and BODYSTRUCTURE.
+Boundless `src/protocols/imap/output.rs` uses the subtype in the decoded
+message. Its `encapsulated_bodies_select_their_own_sections` regression
+checks the projected GLOBAL message and refetches an embedded body.
+
 The codec 2.0.0-alpha.10 and types 2.0.0-alpha.8 update keeps this type
 identity and uses the release's quoted UTF-8 validation. Run the workspace
 runtime I/O and integration tests, including literal rejection, exact received
