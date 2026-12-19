@@ -59,4 +59,4 @@ members = [
 
 # The XiiTang imap-codec fork's boundless branch, for the library and its tests.
 [workspace.dependencies]
-imap-codec = { git = "https://github.com/XiiTang/imap-codec", rev = "c98795bad6cc710c544f9e5397d31c2f98764261", default-features = false }
+imap-codec = { git = "https://github.com/XiiTang/imap-codec", rev = "7e0998943d61248ff54d921381658a946da864bf", default-features = false }
