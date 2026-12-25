@@ -27,7 +27,7 @@ Boundless `src/protocols/imap/output.rs` uses the subtype in the decoded
 message. Its `encapsulated_bodies_select_their_own_sections` regression
 checks the projected GLOBAL message and refetches an embedded body.
 
-Revision `d3a0bab` reads status lines, body structures and folder names that
+Revision `2021af7` reads status lines, body structures and folder names that
 deployed servers send outside the grammar. Its `PATCHES.md` lists them.
 This library reads them through the codec without a change of its own. Boundless
 `protocols::imap::tests::tolerance` covers them over this client.
