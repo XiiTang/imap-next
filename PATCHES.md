@@ -27,6 +27,11 @@ Boundless `src/protocols/imap/output.rs` uses the subtype in the decoded
 message. Its `encapsulated_bodies_select_their_own_sections` regression
 checks the projected GLOBAL message and refetches an embedded body.
 
+Revision `d3a0bab` reads status lines, body structures and folder names that
+deployed servers send outside the grammar. Its `PATCHES.md` lists them.
+This library reads them through the codec without a change of its own. Boundless
+`protocols::imap::tests::tolerance` covers them over this client.
+
 The codec 2.0.0-alpha.10 and types 2.0.0-alpha.8 update keeps this type
 identity and uses the release's quoted UTF-8 validation. Run the workspace
 runtime I/O and integration tests, including literal rejection, exact received
