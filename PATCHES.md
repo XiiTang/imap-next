@@ -156,3 +156,16 @@ and prepared writable stages used by that owner.
 Regression coverage uses URLAUTH-enabled integration and runtime I/O
 selections, including `gibberish_instead_of_response`, the literal-lookalike
 boundary and the prepared synchronizing and non-synchronizing stages.
+
+### Response parser depth (Boundless #3173 and #3467)
+
+The codec pin supplies empty QUOTA, Unicode delimiters, opaque message
+literals, absent body fields, quoted header bytes and typed parser guards.
+Upstream discards the decoder error and calls any failure malformed.
+Carry the optional exhausted depth with the same discarded bytes so that
+Boundless IMAP Wire can report a local body_parse_depth limit. Preserve
+all other receive errors, including remainders, size and line endings.
+Cancellation, timeout, close and retry are unchanged. See
+depth_error_keeps_the_complete_response. No upstream submission for
+this paired codec change. Recheck each upgrade and retire when upstream
+supplies equivalent depth evidence.

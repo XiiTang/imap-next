@@ -118,10 +118,11 @@ impl ReceiveState {
                                     self.consumed_input += self.fragmentizer.message_bytes().len();
                                     Ok(ReceiveEvent::DecodingSuccess(message))
                                 }
-                                Err(DecodeMessageError::DecodingFailure(_)) => {
+                                Err(DecodeMessageError::DecodingFailure(error)) => {
                                     let discarded_bytes =
                                         Secret::new(self.fragmentizer.message_bytes().into());
                                     Err(Interrupt::Error(ReceiveError::DecodingFailure {
+                                        depth_limit: C::depth_limit(&error),
                                         discarded_bytes,
                                     }))
                                 }
@@ -129,6 +130,7 @@ impl ReceiveState {
                                     let discarded_bytes =
                                         Secret::new(self.fragmentizer.message_bytes().into());
                                     Err(Interrupt::Error(ReceiveError::DecodingFailure {
+                                        depth_limit: None,
                                         discarded_bytes,
                                     }))
                                 }
@@ -179,8 +181,17 @@ pub enum ReceiveEvent<C: Decoder> {
 }
 
 pub enum ReceiveError {
-    DecodingFailure { discarded_bytes: Secret<Box<[u8]>> },
-    ExpectedCrlfGotLf { discarded_bytes: Secret<Box<[u8]>> },
-    MessageIsPoisoned { discarded_bytes: Secret<Box<[u8]>> },
-    MessageTooLong { discarded_bytes: Secret<Box<[u8]>> },
+    DecodingFailure {
+        depth_limit: Option<usize>,
+        discarded_bytes: Secret<Box<[u8]>>,
+    },
+    ExpectedCrlfGotLf {
+        discarded_bytes: Secret<Box<[u8]>>,
+    },
+    MessageIsPoisoned {
+        discarded_bytes: Secret<Box<[u8]>>,
+    },
+    MessageTooLong {
+        discarded_bytes: Secret<Box<[u8]>>,
+    },
 }

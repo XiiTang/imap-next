@@ -345,9 +345,16 @@ impl State for Client {
 fn handle_receive_interrupt(interrupt: Interrupt<ReceiveError>) -> Interrupt<Error> {
     match interrupt {
         Interrupt::Io(io) => Interrupt::Io(io),
-        Interrupt::Error(ReceiveError::DecodingFailure { discarded_bytes }) => {
-            Interrupt::Error(Error::MalformedMessage { discarded_bytes })
-        }
+        Interrupt::Error(ReceiveError::DecodingFailure {
+            depth_limit: Some(maximum),
+            discarded_bytes,
+        }) => Interrupt::Error(Error::ResponseDepth {
+            maximum,
+            discarded_bytes,
+        }),
+        Interrupt::Error(ReceiveError::DecodingFailure {
+            discarded_bytes, ..
+        }) => Interrupt::Error(Error::MalformedMessage { discarded_bytes }),
         Interrupt::Error(ReceiveError::ExpectedCrlfGotLf { discarded_bytes }) => {
             Interrupt::Error(Error::ExpectedCrlfGotLf { discarded_bytes })
         }
@@ -460,6 +467,11 @@ pub enum Error {
     ExpectedCrlfGotLf { discarded_bytes: Secret<Box<[u8]>> },
     #[error("Received malformed message")]
     MalformedMessage { discarded_bytes: Secret<Box<[u8]>> },
+    #[error("Response exceeded parser depth {maximum}")]
+    ResponseDepth {
+        maximum: usize,
+        discarded_bytes: Secret<Box<[u8]>>,
+    },
     #[error("Response is too long")]
     ResponseTooLong { discarded_bytes: Secret<Box<[u8]>> },
 }
@@ -468,4 +480,24 @@ pub enum Error {
 enum NextExpectedMessage {
     Greeting(GreetingCodec),
     Response(ResponseCodec),
+}
+
+#[test]
+fn depth_error_keeps_the_complete_response() {
+    let mut client = Client::new(Options {
+        discard_greeting: true,
+        ..Options::default()
+    });
+    let line = format!("* THREAD {}(1){}\r\n", "(2 ".repeat(32), "(3))".repeat(32));
+    client.enqueue_input(line.as_bytes());
+    match client.next() {
+        Err(Interrupt::Error(Error::ResponseDepth {
+            maximum,
+            discarded_bytes,
+        })) => {
+            assert_eq!(maximum, 32);
+            assert_eq!(discarded_bytes.declassify().as_ref(), line.as_bytes());
+        }
+        _ => panic!("expected a response depth error"),
+    }
 }

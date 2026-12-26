@@ -439,9 +439,9 @@ impl State for Server {
 fn handle_receive_interrupt(receive_interrupt: Interrupt<ReceiveError>) -> Interrupt<Error> {
     match receive_interrupt {
         Interrupt::Io(io) => Interrupt::Io(io),
-        Interrupt::Error(ReceiveError::DecodingFailure { discarded_bytes }) => {
-            Interrupt::Error(Error::MalformedMessage { discarded_bytes })
-        }
+        Interrupt::Error(ReceiveError::DecodingFailure {
+            discarded_bytes, ..
+        }) => Interrupt::Error(Error::MalformedMessage { discarded_bytes }),
         Interrupt::Error(ReceiveError::ExpectedCrlfGotLf { discarded_bytes }) => {
             Interrupt::Error(Error::ExpectedCrlfGotLf { discarded_bytes })
         }
