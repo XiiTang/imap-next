@@ -169,3 +169,7 @@ Cancellation, timeout, close and retry are unchanged. See
 depth_error_keeps_the_complete_response. No upstream submission for
 this paired codec change. Recheck each upgrade and retire when upstream
 supplies equivalent depth evidence.
+
+The codec pin also keeps quoted address routes on the ordinary string
+parser. See quoted_name_bytes_do_not_relax_the_route in imap-codec.
+This only updates the shared dependency. No client state changes.
