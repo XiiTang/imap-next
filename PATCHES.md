@@ -173,3 +173,13 @@ supplies equivalent depth evidence.
 The codec pin also keeps quoted address routes on the ordinary string
 parser. See quoted_name_bytes_do_not_relax_the_route in imap-codec.
 This only updates the shared dependency. No client state changes.
+
+## Response text (Boundless #2393, #3468)
+
+Use the shared codec that retains bracketed text and non-UTF-8 status
+octets for Boundless IMAP completions, notices and refusal evidence.
+Upstream would report a decoding error for an unmatched bracket or
+invalid UTF-8. The codec now accepts those replies. No change to client
+state, cancellation, timeout, close or retry. See codec bracket_text and
+received_text_bytes and Boundless status_text_bytes_follow_the_reply_in_the_program.
+Reassess the paired pin when upstream releases equivalent support.
