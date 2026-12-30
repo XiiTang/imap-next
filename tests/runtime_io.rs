@@ -135,6 +135,11 @@ fn non_synchronizing_literal_fits_with_its_framing_in_one_prepared_stage() {
 #[test]
 fn unread_lines_return_their_exact_room_and_leave_the_next_frame() {
     let mut c = client();
+    for _ in 0..1024 {
+        c.enqueue_input(b"* X nope\r\n");
+        assert!(matches!(c.next(), Ok(Event::UnreadResponse)));
+        assert_eq!(c.take_consumed_input(), 10);
+    }
     let raw = b"* X-UNKNOWN {4}\r\na)\r\n tail\r\n";
     c.enqueue_input(raw);
     c.enqueue_input(b"* 4 EXISTS\r\n");
