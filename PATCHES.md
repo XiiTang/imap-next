@@ -183,3 +183,14 @@ invalid UTF-8. The codec now accepts those replies. No change to client
 state, cancellation, timeout, close or retry. See codec bracket_text and
 received_text_bytes and Boundless status_text_bytes_follow_the_reply_in_the_program.
 Reassess the paired pin when upstream releases equivalent support.
+
+### Unread untagged responses
+
+Upstream turns grammar failures into MalformedMessage. The client now
+reports UnreadResponse for a framed untagged reply with CRLF, and returns
+its receive credit once. Boundless Wire::received decides whether session
+state allows recovery. Greeting, tagged response, continuation, refused
+length, incomplete input, depth and size errors keep their old paths.
+No server, shutdown or timeout change. See runtime_io's
+unread_lines_return_their_exact_room_and_leave_the_next_frame. Reassess
+when upstream provides a framed grammar failure with the same byte custody.

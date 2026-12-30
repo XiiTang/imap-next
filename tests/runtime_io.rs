@@ -131,3 +131,31 @@ fn non_synchronizing_literal_fits_with_its_framing_in_one_prepared_stage() {
     );
     assert_eq!(&buffer, bytes);
 }
+
+#[test]
+fn unread_lines_return_their_exact_room_and_leave_the_next_frame() {
+    let mut c = client();
+    let raw = b"* X-UNKNOWN {4}\r\na)\r\n tail\r\n";
+    c.enqueue_input(raw);
+    c.enqueue_input(b"* 4 EXISTS\r\n");
+    assert!(matches!(c.next(), Ok(Event::UnreadResponse)));
+    assert_eq!(c.received_message_bytes(), raw);
+    assert_eq!(c.take_consumed_input(), raw.len());
+    assert_eq!(c.take_consumed_input(), 0);
+    assert!(matches!(c.next(), Ok(Event::DataReceived { .. })));
+    assert_eq!(c.received_message_bytes(), b"* 4 EXISTS\r\n");
+    for line in [
+        b"* X {4294967296}\r\n".as_slice(),
+        b"* X {4294967296+}\r\n",
+        b"A1 broken\r\n",
+    ] {
+        let mut c = client();
+        c.enqueue_input(line);
+        assert!(matches!(c.next(), Err(Interrupt::Error(_))));
+        assert_eq!(c.take_consumed_input(), 0);
+    }
+    let mut c = client();
+    c.enqueue_input(b"* X {4}\r\na");
+    assert!(matches!(c.next(), Err(Interrupt::Io(Io::NeedMoreInput))));
+    assert_eq!(c.take_consumed_input(), 0);
+}

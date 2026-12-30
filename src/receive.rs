@@ -42,6 +42,10 @@ impl ReceiveState {
         self.fragmentizer.take_unparsed_after_message()
     }
 
+    pub fn accept_unread(&mut self) {
+        self.consumed_input += self.fragmentizer.message_bytes().len();
+    }
+
     pub fn take_consumed_input(&mut self) -> usize {
         std::mem::take(&mut self.consumed_input)
     }
@@ -122,6 +126,9 @@ impl ReceiveState {
                                     let discarded_bytes =
                                         Secret::new(self.fragmentizer.message_bytes().into());
                                     Err(Interrupt::Error(ReceiveError::DecodingFailure {
+                                        recoverable: C::grammar_failure(&error)
+                                            && self.fragmentizer.message_bytes().ends_with(b"\r\n")
+                                            && !self.fragmentizer.refused_literal(),
                                         depth_limit: C::depth_limit(&error),
                                         discarded_bytes,
                                     }))
@@ -130,6 +137,7 @@ impl ReceiveState {
                                     let discarded_bytes =
                                         Secret::new(self.fragmentizer.message_bytes().into());
                                     Err(Interrupt::Error(ReceiveError::DecodingFailure {
+                                        recoverable: false,
                                         depth_limit: None,
                                         discarded_bytes,
                                     }))
@@ -182,6 +190,7 @@ pub enum ReceiveEvent<C: Decoder> {
 
 pub enum ReceiveError {
     DecodingFailure {
+        recoverable: bool,
         depth_limit: Option<usize>,
         discarded_bytes: Secret<Box<[u8]>>,
     },

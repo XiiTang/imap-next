@@ -194,6 +194,13 @@ impl Client {
                             // The client must accept the literal in any case.
                             continue;
                         }
+                        Err(Interrupt::Error(ReceiveError::DecodingFailure {
+                            recoverable: true,
+                            ..
+                        })) if self.receive_state.message_bytes().starts_with(b"* ") => {
+                            self.receive_state.accept_unread();
+                            break Some(Event::UnreadResponse);
+                        }
                         Err(interrupt) => return Err(handle_receive_interrupt(interrupt)),
                     };
 
@@ -348,6 +355,7 @@ fn handle_receive_interrupt(interrupt: Interrupt<ReceiveError>) -> Interrupt<Err
         Interrupt::Error(ReceiveError::DecodingFailure {
             depth_limit: Some(maximum),
             discarded_bytes,
+            ..
         }) => Interrupt::Error(Error::ResponseDepth {
             maximum,
             discarded_bytes,
@@ -394,6 +402,9 @@ impl Handle for CommandHandle {
 
 #[derive(Debug)]
 pub enum Event {
+    /// A complete untagged line rejected by the grammar. Its exact bytes
+    /// remain available through Client::received_message_bytes.
+    UnreadResponse,
     /// [`Greeting`] received.
     GreetingReceived { greeting: Greeting<'static> },
     /// [`Command`] sent completely.
