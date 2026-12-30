@@ -404,7 +404,7 @@ dependencies = [
 [[package]]
 name = "imap-codec"
 version = "2.0.0-alpha.10"
-source = "git+https://github.com/XiiTang/imap-codec?rev=77d1b129700bbccd94008abc438fecf177bc7584#77d1b129700bbccd94008abc438fecf177bc7584"
+source = "git+https://github.com/XiiTang/imap-codec?rev=b2222165fd44d078ee72187c80ab2484c7d9a587#b2222165fd44d078ee72187c80ab2484c7d9a587"
 dependencies = [
  "abnf-core",
  "base64",
@@ -432,7 +432,7 @@ dependencies = [
 [[package]]
 name = "imap-types"
 version = "2.0.0-alpha.8"
-source = "git+https://github.com/XiiTang/imap-codec?rev=77d1b129700bbccd94008abc438fecf177bc7584#77d1b129700bbccd94008abc438fecf177bc7584"
+source = "git+https://github.com/XiiTang/imap-codec?rev=b2222165fd44d078ee72187c80ab2484c7d9a587#b2222165fd44d078ee72187c80ab2484c7d9a587"
 dependencies = [
  "arbitrary",
  "base64",
